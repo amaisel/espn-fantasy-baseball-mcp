@@ -10,14 +10,15 @@ import sys
 import time
 import traceback
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote
 
 import requests
 from espn_api.baseball import League as ESPNLeague
-from espn_api.baseball.constant import STATS_MAP
-from espn_api.requests.espn_requests import ESPNAccessDenied
+from espn_api.baseball.constant import POSITION_MAP, PRO_TEAM_MAP, STATS_MAP
+from espn_api.requests.espn_requests import ESPNAccessDenied, ESPNInvalidLeague
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -26,7 +27,8 @@ logging.basicConfig(level=logging.INFO)
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CURRENT_YEAR = datetime.datetime.now().year
 SESSION_ID = "default_session"
-LEAGUE_TTL_SECONDS = 300
+LEAGUE_TTL_SECONDS = 300  # also used for MLB's player list
+MAX_WORKERS = 8  # requests to ESPN or MLB at the same time
 
 ACCESS_HELP = ("ESPN denied access to this league. If it is private, set ESPN_S2 and ESPN_SWID in your config "
                "(or use the authenticate tool). If they are already set, the cookies may have expired or belong "
@@ -74,12 +76,18 @@ def tool_error(action: str, error: Exception) -> str:
         log_error(f"Error {action}: ESPN denied access")
         return ACCESS_HELP
     log_error(f"Error {action}: {error}")
+    if isinstance(error, LeagueNotFoundError):
+        return redact(error)
     log_error(''.join(traceback.format_exception(error)))
     return redact(f"Error {action}: {error}")
 
 
 class LeagueAccessError(Exception):
     """ESPN refused the request. Raised in place of ESPNAccessDenied, which can contain cookies."""
+
+
+class LeagueNotFoundError(Exception):
+    """ESPN has no such league for that season."""
 
 
 # --- Configuration -----------------------------------------------------------
@@ -128,6 +136,7 @@ class League(ESPNLeague):
     raw: Dict[str, Any] = {}
 
     def _fetch_league(self):
+        self.lineups = {}  # scoring period -> active_lineups() for that day
         self.raw = super()._fetch_league()
         return self.raw
 
@@ -155,6 +164,11 @@ class ESPNFantasyBaseballAPI:
                 league = League(league_id=league_id, year=year, espn_s2=espn_s2, swid=swid)
             except ESPNAccessDenied:
                 denied = True
+            except ESPNInvalidLeague:
+                # ESPN gives the same answer for a wrong ID and for a league not renewed that season
+                raise LeagueNotFoundError(
+                    f"League {league_id} was not found for {year}. Check the league ID, or try an earlier year: "
+                    "a league that has not been set up for a season is not found for it.") from None
             if denied:  # raised outside the except block so the original is not chained to it
                 raise LeagueAccessError(ACCESS_HELP)
             self.leagues[cache_key] = (now, league)
@@ -271,6 +285,65 @@ def matchup_dates(league, week: int) -> Optional[Tuple[datetime.date, datetime.d
                         "ESPN and pass start_date and end_date if they differ")
 
 
+# --- Lineups -----------------------------------------------------------------
+
+def active_lineups(data: Dict) -> Dict[int, List[Tuple[str, Any, str]]]:
+    """Team ID -> (name, MLB team, slot) of each player not on the bench or IL, from an ESPN roster response."""
+    lineups = {}
+    for team in data['teams']:
+        lineups[team['id']] = lineup = []
+        for entry in team['roster'].get('entries') or []:
+            slot = POSITION_MAP.get(entry.get('lineupSlotId'), '')
+            if slot not in ('BE', 'IL'):
+                player = entry['playerPoolEntry']['player']
+                pro_team = player.get('proTeamId')
+                lineup.append((player['fullName'], PRO_TEAM_MAP.get(pro_team, pro_team), slot))
+    return lineups
+
+
+def fetch_lineups(league, period: int):
+    """Put the lineups of one past day in league.lineups. On failure, log it and leave the day out."""
+    try:
+        data = league.espn_request.league_get(params={'view': 'mRoster', 'scoringPeriodId': period})
+        if data.get('scoringPeriodId') != period:
+            raise ValueError("ESPN answered for another day")
+        league.lineups[period] = active_lineups(data)
+    except Exception as e:  # only the type: ESPNAccessDenied text can hold cookies
+        log_error(f"No lineups for scoring period {period}: {type(e).__name__}")
+
+
+def daily_lineups(league, start: datetime.date, end: datetime.date) -> Tuple[Dict[datetime.date, Dict], Dict[str, str]]:
+    """Each day's active_lineups(), and which days had to use another day's lineup: {day: lineup used}.
+
+    Today and later days use the current lineup. A past day ESPN does not return uses the closest day it did.
+    """
+    dates = [start + datetime.timedelta(days=n) for n in range((end - start).days + 1)]
+    current, today = active_lineups(league.raw), league.scoringPeriodId
+    try:
+        calendar = scoring_period_calendar(league)
+    except Exception as e:
+        log_error(f"No ESPN calendar: {type(e).__name__}")
+        calendar = None
+    if calendar is None:
+        return dict.fromkeys(dates, current), {str(date): "latest lineup" for date in dates}
+
+    periods = {date: date.toordinal() - calendar[0] for date in dates}
+    past = [period for period in periods.values() if period < today]
+    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+        list(pool.map(lambda period: fetch_lineups(league, period), [p for p in past if p not in league.lineups]))
+
+    known = {period: league.lineups[period] for period in past if period in league.lineups}
+    known[today] = current
+    lineups, replaced = {}, {}
+    for date, period in periods.items():
+        used = min(known, key=lambda p: abs(p - period)) if period < today else today
+        lineups[date] = known[used]
+        if period < today and used != period:
+            replaced[str(date)] = ("latest lineup" if used == today else
+                                   f"lineup of {datetime.date.fromordinal(calendar[0] + used)}")
+    return lineups, replaced
+
+
 # --- Scoring categories ------------------------------------------------------
 
 def _ratio(top, bottom):
@@ -383,6 +456,7 @@ class MLBStatsAPI:
         self.base_url = "https://statsapi.mlb.com/api/v1"
         self.session = requests.Session()
         self.session.headers.update({'User-Agent': 'Fantasy Baseball MCP Server'})
+        self.seasons = {}  # year -> (time fetched, season_players())
 
     def _get(self, path: str, params: Dict) -> Dict:
         try:
@@ -393,9 +467,25 @@ class MLBStatsAPI:
             raise PlayerLookupError(f"MLB API returned HTTP {response.status_code}")
         return response.json()
 
-    def find_player(self, name: str, pro_team: str, group: str) -> int:
+    def season_players(self, year: int) -> Dict[str, List[Dict]]:
+        """Everyone on MLB's list for a season, by normalized name. currentTeam is their (last) team that season."""
+        now = time.monotonic()
+        if year not in self.seasons or now - self.seasons[year][0] >= LEAGUE_TTL_SECONDS:
+            players = defaultdict(list)
+            for person in self._get("/sports/1/players", {
+                'season': year, 'fields': 'people,id,fullName,currentTeam,primaryPosition,type',
+            }).get('people') or []:
+                players[normalize_name(person.get('fullName', ''))].append(person)
+            self.seasons[year] = (now, players)
+        return self.seasons[year][1]
+
+    def find_player(self, name: str, pro_team: str, group: str, year: int) -> int:
         """MLB ID for an ESPN player. Players who share a name are told apart by MLB team, then role."""
-        people = self._get("/people/search", {'names': name, 'hydrate': 'currentTeam'}).get('people') or []
+        people = self.season_players(year).get(normalize_name(name))
+        if not people:
+            # Not in the majors that season, or listed under another form of the name. The search only
+            # knows today's team, which could point to the wrong player, so it is not asked for.
+            people = self._get("/people/search", {'names': name}).get('people') or []
         exact = [p for p in people if normalize_name(p.get('fullName', '')) == normalize_name(name)]
         if not people:
             raise PlayerLookupError("not found in the MLB API")
@@ -410,7 +500,7 @@ class MLBStatsAPI:
         for matches in (
             lambda p: p.get('currentTeam', {}).get('id') == MLB_TEAM_IDS.get(pro_team, -1),
             lambda p: is_pitcher(p) in (None, group == PIT),
-            lambda p: p.get('active', True),
+            lambda p: p.get('active', True),  # only in search results
         ):
             if len(people) > 1:
                 people = [p for p in people if matches(p)] or people
@@ -419,9 +509,9 @@ class MLBStatsAPI:
         return people[0]['id']
 
     def get_player_games(self, name: str, pro_team: str, group: str, start: datetime.date,
-                         end: datetime.date) -> List[Dict]:
-        """A player's regular season game lines between two dates, for 'hitting' or 'pitching'."""
-        data = self._get(f"/people/{self.find_player(name, pro_team, group)}/stats", {
+                         end: datetime.date) -> List[Tuple[str, Dict]]:
+        """A player's regular season games between two dates, as (date, line), for 'hitting' or 'pitching'."""
+        data = self._get(f"/people/{self.find_player(name, pro_team, group, start.year)}/stats", {
             'stats': 'gameLog',
             'group': group,
             'season': start.year,
@@ -429,12 +519,12 @@ class MLBStatsAPI:
             'endDate': end.isoformat(),
             'gameType': 'R',
         })
-        return [split['stat']
+        return [(split['date'], split['stat'])
                 for block in data.get('stats') or []
                 if block.get('group', {}).get('displayName', group) == group
                 for split in block.get('splits') or []
                 # Check the date here too, in case the API ignores the range
-                if start.isoformat() <= split.get('date', start.isoformat()) <= end.isoformat()]
+                if start.isoformat() <= split['date'] <= end.isoformat()]
 
 
 def parse_outs(innings) -> int:
@@ -459,29 +549,49 @@ def add_games(totals: Counter, missing: set, games: List[Dict], group: str):
                 missing.add(field)
 
 
-def team_weekly_stats(team, stat_ids: List[int], start: datetime.date, end: datetime.date) -> Dict[str, Any]:
-    """Sum a team's active hitters' batting lines and active pitchers' pitching lines."""
+def active_days(lineups: Dict[datetime.date, Dict], team_id: int) -> Tuple[Dict[Tuple, set], Dict[str, str]]:
+    """The days each player was in a team's active lineup: {(name, MLB team, group): days}, and players left out."""
+    days, failed = defaultdict(set), {}
+    for date, teams in lineups.items():
+        for name, pro_team, slot in teams.get(team_id, []):
+            if slot:
+                days[name, pro_team, PIT if slot in ('P', 'SP', 'RP') else HIT].add(date.isoformat())
+            else:
+                failed[name] = "in a lineup slot espn_api does not recognize"
+    return days, failed
+
+
+def league_weekly_stats(league, stat_ids: List[int], lineups: Dict[datetime.date, Dict]) -> List[Dict[str, Any]]:
+    """team_weekly_stats() for every team, given each day's lineups."""
+    start, end = min(lineups), max(lineups)
+    mlb_api.season_players(start.year)  # once, before the workers need it; without it nobody can be looked up
+    active = {team.team_id: active_days(lineups, team.team_id) for team in league.teams}
+    with ThreadPoolExecutor(MAX_WORKERS) as pool:
+        games = {player: pool.submit(mlb_api.get_player_games, *player, start, end)
+                 for player in {player: None for days, _ in active.values() for player in days}}
+    return [team_weekly_stats(team, stat_ids, *active[team.team_id], games) for team in league.teams]
+
+
+def team_weekly_stats(team, stat_ids: List[int], days: Dict[Tuple, set], failed: Dict[str, str],
+                      games: Dict[Tuple, Any]) -> Dict[str, Any]:
+    """Sum batting lines for the days a player was an active hitter and pitching lines for days as a pitcher.
+
+    days and failed come from active_days(); games has a finished Future of get_player_games() per player.
+    """
     totals = {HIT: Counter(), PIT: Counter()}
     missing = {HIT: set(), PIT: set()}
     counted = Counter()
-    failed = {}
     failed_groups = set()
 
-    for player in team.roster:
-        slot = player.lineupSlot
-        if slot in ('BE', 'IL'):
-            continue
-        if not slot:
-            failed[player.name] = "in a lineup slot espn_api does not recognize"
-            continue
-        group = PIT if slot in ('P', 'SP', 'RP') else HIT
+    for player, dates in days.items():
+        name, _, group = player
         try:
             add_games(totals[group], missing[group],
-                      mlb_api.get_player_games(player.name, player.proTeam, group, start, end), group)
+                      [line for date, line in games[player].result() if date in dates], group)
             counted[group] += 1
         except Exception as e:
-            log_error(f"No stats for {player.name}: {type(e).__name__}: {e}")
-            failed[player.name] = str(e) if isinstance(e, PlayerLookupError) else "unexpected MLB API response"
+            log_error(f"No stats for {name}: {type(e).__name__}: {e}")
+            failed[name] = str(e) if isinstance(e, PlayerLookupError) else "unexpected MLB API response"
             failed_groups.add(group)
 
     stats = {}
@@ -778,9 +888,10 @@ async def get_accurate_weekly_stats(league_id: int, week: Optional[int] = None, 
                                     start_date: Optional[str] = None, end_date: Optional[str] = None) -> str:
     """Get each team's category totals for a week, summed from MLB Stats API game logs.
 
-    Uses each team's current lineup, so past weeks reflect today's active players. ESPN often does not
-    say which days a week covers; the result then says its dates are approximate. Pass start_date and
-    end_date (from the league's page on ESPN) for exact totals.
+    Counts a player only on the days ESPN has them in the team's active lineup. If ESPN does not return
+    a day's lineup, another day's is used and lineup_fallback says so. ESPN often does not say which days a
+    week covers; the result then says its dates are approximate. Pass start_date and end_date (from the
+    league's page on ESPN) for exact totals.
 
     Args:
         league_id: The ESPN fantasy baseball league ID
@@ -824,10 +935,8 @@ async def get_accurate_weekly_stats(league_id: int, week: Optional[int] = None, 
     unsupported = [stat_name(stat_id) for stat_id in stat_ids if stat_id not in WEEKLY_STATS]
     stat_ids = [stat_id for stat_id in stat_ids if stat_id in WEEKLY_STATS]
 
-    teams = []
-    for team in league.teams:
-        log_error(f"Processing team {team.team_id}")
-        teams.append(team_weekly_stats(team, stat_ids, start, end))
+    lineups, replaced = daily_lineups(league, start, end)
+    teams = league_weekly_stats(league, stat_ids, lineups)
     if not any(team["players_counted"] for team in teams) and any("players_missing" in team for team in teams):
         reasons = {reason for team in teams for reason in team.get("players_missing", {}).values()}
         return f"Error retrieving accurate weekly stats: no player's stats could be fetched ({'; '.join(sorted(reasons))})"
@@ -839,6 +948,11 @@ async def get_accurate_weekly_stats(league_id: int, week: Optional[int] = None, 
         "data_source": "MLB Stats API",
         "teams": teams,
     })
+    if replaced:
+        result["lineup_fallback"] = {
+            "warning": "ESPN's lineup could not be fetched for these days, so totals may be off",
+            "lineup_used": replaced,
+        }
     if unsupported:
         result["unsupported_categories"] = unsupported
     if notes:
