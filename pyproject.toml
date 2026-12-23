@@ -5,7 +5,7 @@ description = "MCP server for ESPN Fantasy Baseball, with weekly category stats 
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "espn-api>=0.44.1",
+    "espn-api>=1.0.1",
     "mcp[cli]>=1.5.0",
     "requests>=2.31",
 ]
@@ -16,3 +16,10 @@ projections = [
     "beautifulsoup4>=4.12",
     "openpyxl>=3.1",
 ]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

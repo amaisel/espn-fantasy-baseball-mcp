@@ -1,31 +1,35 @@
 #!/usr/bin/env python3
-"""Print the raw scoreboard and box score data ESPN returns for your league.
+"""Print the scoreboard and box score data espn-api returns for your league.
 
-Needs ESPN_LEAGUE_ID (plus ESPN_S2/ESPN_SWID for private leagues).
+Needs ESPN_LEAGUE_ID (plus ESPN_S2/ESPN_SWID for private leagues) from the environment,
+.env or secrets.json.
 Usage: python scripts/inspect_matchups.py [year]
 """
 
-from espn_api.baseball import League
 import datetime
 import os
 import sys
+
+# Reuse the server's config loading and cookie-safe errors
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from espn_fantasy_server import SESSION_ID, api, redact, tool_error
 
 def inspect_matchups(year=None):
     """Show what matchup data we can pull from ESPN"""
     
     league_id = os.getenv('ESPN_LEAGUE_ID')
     if not league_id:
-        print("Please set the ESPN_LEAGUE_ID environment variable.")
+        print("Please set ESPN_LEAGUE_ID in your environment, .env or secrets.json.")
         return
     year = year or datetime.datetime.now().year
     
     try:
         # Connect to league
-        league = League(league_id=int(league_id), year=year,
-                        espn_s2=os.getenv('ESPN_S2'), swid=os.getenv('ESPN_SWID'))
+        league = api.get_league(SESSION_ID, int(league_id), year)
         
         print(f"League: {league.settings.name}")
-        print(f"Current week (raw): {league.current_week}")
+        print(f"Current matchup week: {league.currentMatchupPeriod}")
+        print(f"Current scoring period (a day): {league.scoringPeriodId}")
         print(f"Year: {league.year}")
         print()
         
@@ -51,7 +55,7 @@ def inspect_matchups(year=None):
                     except Exception as e:
                         print(f"  {attr}: Error - {e}")
         except Exception as e:
-            print(f"Scoreboard error: {e}")
+            print(f"Scoreboard error: {redact(e)}")
         
         print()
         
@@ -77,13 +81,13 @@ def inspect_matchups(year=None):
                     except Exception as e:
                         print(f"  {attr}: Error - {e}")
         except Exception as e:
-            print(f"Box scores error: {e}")
+            print(f"Box scores error: {redact(e)}")
         
         print()
         
         # Test specific weeks
         print("Testing specific matchup periods...")
-        current = league.current_week or 1
+        current = league.currentMatchupPeriod
         for period in range(max(1, current - 2), current + 1):
             try:
                 scoreboard = league.scoreboard(matchupPeriod=period)
@@ -95,12 +99,10 @@ def inspect_matchups(year=None):
                     print(f"  Sample data keys: {list(scoreboard[0].data.keys()) if hasattr(scoreboard[0], 'data') else 'No data attr'}")
                     
             except Exception as e:
-                print(f"Period {period}: Error - {e}")
+                print(f"Period {period}: Error - {redact(e)}")
         
     except Exception as e:
-        print(f"League connection error: {e}")
-        import traceback
-        traceback.print_exc()
+        print(tool_error("connecting to league", e))
 
 if __name__ == "__main__":
     inspect_matchups(int(sys.argv[1]) if len(sys.argv) > 1 else None)

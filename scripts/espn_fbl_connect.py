@@ -1,23 +1,24 @@
 """Connect to your ESPN league and pair your roster and free agents with FanGraphs projections.
 
-Needs ESPN_LEAGUE_ID and ESPN_TEAM_NAME (plus ESPN_S2/ESPN_SWID for private leagues),
-and the optional projections dependencies: uv sync --extra projections
+Needs ESPN_LEAGUE_ID and ESPN_TEAM_NAME (plus ESPN_S2/ESPN_SWID for private leagues) from the
+environment, .env or secrets.json, and the optional projections dependencies: uv sync --extra projections
 """
 import datetime
 import os
+import sys
 
-from espn_api.baseball import League
+# Reuse the server's config loading and cookie-safe errors
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from espn_fantasy_server import SESSION_ID, api
 
 
 def league_connect(year=None):
     """Connect to the ESPN fantasy baseball league in ESPN_LEAGUE_ID for a given year."""
     league_id = os.getenv('ESPN_LEAGUE_ID')
     if not league_id:
-        raise ValueError("ESPN_LEAGUE_ID not found in environment variables")
+        raise ValueError("ESPN_LEAGUE_ID not found in the environment, .env or secrets.json")
     year = year or datetime.datetime.now().year
-    # Cookies are only needed for private leagues
-    return League(league_id=int(league_id), year=year,
-                  espn_s2=os.getenv('ESPN_S2'), swid=os.getenv('ESPN_SWID'))
+    return api.get_league(SESSION_ID, int(league_id), year)
 
 
 def get_team_rosters(league):
@@ -36,7 +37,7 @@ def fg_league_connect(is_offszn=False, year=None):
 
     team_name = os.getenv('ESPN_TEAM_NAME')
     if not team_name:
-        raise ValueError("ESPN_TEAM_NAME not found in environment variables")
+        raise ValueError("ESPN_TEAM_NAME not found in the environment, .env or secrets.json")
 
     projections = pull_projections(is_offszn=is_offszn)
     atc_key = 'atc' if is_offszn else 'ratcdc'
