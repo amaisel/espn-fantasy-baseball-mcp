@@ -188,6 +188,24 @@ def test_access_error_carries_no_cookie_in_its_chain(world, monkeypatch):
     assert_no_cookies(''.join(traceback.format_exception(caught.value)))
 
 
+def test_line_breaks_in_cookies_are_removed_before_use(world, monkeypatch):
+    """http.client quotes a header with a line break in escaped form, which redact() would miss."""
+    seen = {}
+
+    def league(**kwargs):
+        seen.update(kwargs)
+        raise ValueError('stop')
+    monkeypatch.setattr(server, 'League', league)
+    call('authenticate', espn_s2='AEBfirsthalf\nSECONDhalf%2Fz', swid='{SECRET-\nSWID-1234}')
+    call('get_league_info')
+    assert (seen['espn_s2'], seen['swid']) == ('AEBfirsthalfSECONDhalf%2Fz', SWID)
+
+
+def test_roto_is_a_category_league(world):
+    world.league['settings']['scoringSettings']['scoringType'] = 'ROTO'
+    assert "'categories'" in call('get_league_info')
+
+
 def test_member_ids_are_not_returned_as_owners(world):
     # ESPN identifies league members by SWID, so the signed-in user's owner entry holds their cookie
     world.league['teams'][1]['owners'] = ['{OTHER-SWID}']

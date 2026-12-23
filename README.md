@@ -4,7 +4,7 @@ An MCP (Model Context Protocol) server that lets LLMs like Claude read your ESPN
 
 ## Tools
 
-Every tool except `check_connection` takes `league_id` as an argument. `year` defaults to the current season.
+The league tools take `league_id` as an argument; `year` defaults to the current season.
 
 | Tool | What it does |
 | --- | --- |
@@ -23,7 +23,7 @@ Notes on `get_accurate_weekly_stats`:
 - It counts each team's current active lineup (bench and IL excluded), so for past weeks it reflects today's lineup, not the one that was set that week.
 - ESPN's data dates every scoring day, but may not say which days a matchup covers. When it doesn't, the tool counts Monday to Sunday weeks and labels the dates `APPROXIMATE`; they can be off by a week or more around a long opening or All-Star matchup. Pass `start_date` and `end_date` (`YYYY-MM-DD`) from your league's page to be exact.
 - Categories come from your league's settings. It covers AB, H, AVG, 2B, 3B, HR, TB, SLG, BB, OBP, OPS, R, RBI, SB, CS, SB-CS and strikeouts for hitters, and outs, H, BB, HR, ER, W, L, SV, HLD, SVHD, QS, K, K/9, K/BB, ERA and WHIP for pitchers. Anything else is listed under `unsupported_categories`.
-- Players whose stats can't be fetched are listed under `players_missing` instead of counting as zero. `n/a` means the data for that stat was missing.
+- Players whose stats can't be fetched are listed under `players_missing` instead of counting as zero. `n/a` means the data was missing, or there were no innings or at-bats to divide by.
 
 League data is cached for 5 minutes.
 
@@ -47,7 +47,7 @@ Set these as environment variables, in a `.env` file, or in a `secrets.json`. Bo
 | `ESPN_SWID` | Private leagues | Copy the `SWID` cookie, including the braces. |
 | `ESPN_LEAGUE_ID` | `check_connection`, scripts | The number after `leagueId=` in your league URL. |
 | `ESPN_TEAM_NAME` | `scripts/espn_fbl_connect.py` | Your team's name as shown in ESPN. |
-| `FG_OUTPUT_DIR` | FanGraphs Excel export | Optional. Defaults to the current directory. |
+| `FG_OUTPUT_DIR` | FanGraphs Excel export | Optional. Set it as an environment variable; `import_fg_projections.py` does not read the config files. Defaults to the current directory. |
 
 ```json
 {

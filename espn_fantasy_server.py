@@ -38,11 +38,17 @@ ACCESS_HELP = ("ESPN denied access to this league. If it is private, set ESPN_S2
 _secrets = set()  # every cookie value seen, so redact() can remove it
 
 
+def clean_cookie(value) -> str:
+    """A cookie value without whitespace. Cookies never contain any, and a pasted line
+    break would make the HTTP library quote the value in an escaped form redact() misses."""
+    return re.sub(r'\s+', '', str(value or ''))
+
+
 def remember_secret(value):
     """Register a cookie value, and the forms it may be printed in, for redaction."""
-    value = str(value or '').strip()
+    value = clean_cookie(value)
     for form in (value, value.strip('{}')):
-        if form:
+        if len(form) >= 8:  # shorter is not a real cookie, and would garble other text
             _secrets.update({form, quote(form, safe=''), unquote(form)})
 
 
@@ -64,7 +70,7 @@ def log_error(message):
 def tool_error(action: str, error: Exception) -> str:
     """Log an exception with cookies removed and return the message to show the user."""
     if isinstance(error, (ESPNAccessDenied, LeagueAccessError)):
-        # ESPNAccessDenied text can contain both cookies, so it is never used
+        # older espn_api versions put both cookies in ESPNAccessDenied text, so it is never used
         log_error(f"Error {action}: ESPN denied access")
         return ACCESS_HELP
     log_error(f"Error {action}: {error}")
@@ -136,8 +142,8 @@ class ESPNFantasyBaseballAPI:
         session = self.credentials.get(session_id, {})
         if not session and not (os.getenv('ESPN_S2') and os.getenv('ESPN_SWID')):
             load_secrets()  # the file may have been added since startup
-        espn_s2 = session.get('espn_s2') or os.getenv('ESPN_S2')
-        swid = session.get('swid') or os.getenv('ESPN_SWID')
+        espn_s2 = clean_cookie(session.get('espn_s2') or os.getenv('ESPN_S2'))
+        swid = clean_cookie(session.get('swid') or os.getenv('ESPN_SWID'))
 
         now = time.monotonic()
         self.leagues = {k: v for k, v in self.leagues.items() if now - v[0] < LEAGUE_TTL_SECONDS}
@@ -190,7 +196,8 @@ def last_matchup_period(league) -> int:
 
 
 def is_category_league(league) -> bool:
-    return 'CATEGOR' in (league.settings.scoring_type or '')
+    scoring_type = league.settings.scoring_type or ''
+    return scoring_type == 'ROTO' or 'CATEGOR' in scoring_type
 
 
 # --- Dates of a matchup ------------------------------------------------------
