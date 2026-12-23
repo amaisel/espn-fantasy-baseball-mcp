@@ -20,12 +20,14 @@ The league tools take `league_id` as an argument; `year` defaults to the current
 | `get_accurate_weekly_stats(league_id, week, year, start_date, end_date)` | Weekly totals per team for your league's scoring categories, built from MLB Stats API game logs. Default: current week. |
 
 Notes on `get_accurate_weekly_stats`:
-- It counts each team's current active lineup (bench and IL excluded), so for past weeks it reflects today's lineup, not the one that was set that week.
+- A player counts only on the days ESPN has them in the team's active lineup (bench and IL excluded). Today and later days use the current lineup. If ESPN doesn't return a day's lineup, the closest day's is used and `lineup_fallback` lists the days affected.
+- `players_counted` is everyone who was active on at least one of the days.
+- Totals can differ slightly from ESPN's: MLB's game logs include later scoring changes, and count a suspended game on the day it started.
 - ESPN's data dates every scoring day, but may not say which days a matchup covers. When it doesn't, the tool counts Monday to Sunday weeks and labels the dates `APPROXIMATE`; they can be off by a week or more around a long opening or All-Star matchup. Pass `start_date` and `end_date` (`YYYY-MM-DD`) from your league's page to be exact.
 - Categories come from your league's settings. It covers AB, H, AVG, 2B, 3B, HR, TB, SLG, BB, OBP, OPS, R, RBI, SB, CS, SB-CS and strikeouts for hitters, and outs, H, BB, HR, ER, W, L, SV, HLD, SVHD, QS, K, K/9, K/BB, ERA and WHIP for pitchers. Anything else is listed under `unsupported_categories`.
 - Players whose stats can't be fetched are listed under `players_missing` instead of counting as zero. `n/a` means the data was missing, or there were no innings or at-bats to divide by.
 
-League data is cached for 5 minutes.
+League data, daily lineups and MLB's player list are cached for 5 minutes.
 
 ## Setup
 
@@ -88,6 +90,8 @@ uv run pytest
 ```
 
 The tests use mocked ESPN and MLB responses, written by hand rather than recorded, so they don't check that the live APIs still answer in that shape.
+
+In December 2026 the league tools were also run against one real league: a public points league from 2021. Category leagues, private leagues and the current season haven't been checked on real data.
 
 ## Credits
 

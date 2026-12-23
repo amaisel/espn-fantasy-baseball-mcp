@@ -8,6 +8,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -66,6 +68,8 @@ class World:
     def __init__(self):
         self.espn_status = self.mlb_status = 200
         self.requests = []
+        self.lineups = {}  # scoring period -> roster entries by team ID; other days have the current rosters
+        self.failed_periods = set()  # days whose lineups ESPN does not return
         self.league = {
             'id': 1, 'seasonId': 2025, 'scoringPeriodId': 40, 'draftDetail': {'drafted': False},
             'status': {'currentMatchupPeriod': 6, 'firstScoringPeriod': 1, 'finalScoringPeriod': 186,
@@ -92,6 +96,7 @@ class World:
         self.pro_schedule = {'settings': {'proTeams': [
             {'id': t, 'proGamesByScoringPeriod': {str(p): [{'date': start(p, hour)}] for p in range(1, 187)}}
             for t, hour in ((1, 19), (2, 22))]}}
+        self.search_only = {}  # name -> people the search finds who are not on the season's player list
         self.people = {name: [{'id': i, 'fullName': name}]
                        for i, name in enumerate(('Hit One', 'Pitch One', 'Hit Two'), 1)}
         self.games = {1: [game('2025-04-28', **BAT)], 2: [game('2025-04-28', **PITCH)], 3: []}
@@ -101,8 +106,10 @@ class World:
         if 'statsapi.mlb.com' in url:
             if self.mlb_status != 200:
                 return Response({}, self.mlb_status)
+            if url.endswith('/sports/1/players'):
+                return Response({'people': [person for people in self.people.values() for person in people]})
             if 'search' in url:
-                return Response({'people': self.people.get(params['names'], [])})
+                return Response({'people': self.search_only.get(params['names'], [])})
             return Response({'stats': [{'splits': self.games[int(re.search(r'people/(\d+)/', url)[1])]}]})
         if self.espn_status != 200:
             return Response({}, self.espn_status)
@@ -110,6 +117,14 @@ class World:
             return Response([])
         if (params or {}).get('view') == 'proTeamSchedules_wl':
             return Response(self.pro_schedule)
+        if (params or {}).get('view') == 'mRoster':
+            period = params['scoringPeriodId']
+            if period in self.failed_periods:
+                return Response({}, 500)
+            changed = self.lineups.get(period, {})
+            return Response({'scoringPeriodId': period, 'teams': [
+                {'id': t['id'], 'roster': {'entries': changed.get(t['id'], t['roster']['entries'])}}
+                for t in self.league['teams']]})
         return Response(self.league)
 
     def search_params(self, path):
@@ -122,6 +137,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(requests, 'get', mock.get)
     monkeypatch.setattr(requests.Session, 'get', lambda self, url, **kwargs: mock.get(url, **kwargs))
     monkeypatch.setattr(server, 'api', server.ESPNFantasyBaseballAPI())
+    monkeypatch.setattr(server, 'mlb_api', server.MLBStatsAPI())
     monkeypatch.setattr(server, 'load_secrets', lambda: None)
     monkeypatch.setenv('ESPN_S2', S2)
     monkeypatch.setenv('ESPN_SWID', SWID)
@@ -239,6 +255,14 @@ def test_private_league_without_cookies(world, monkeypatch):
 
 
 # --- Leagues and teams ---
+
+def test_league_not_found_suggests_an_earlier_year(world):
+    world.espn_status = 404
+    text = call('get_league_info', year=2026)
+    assert text.startswith('League 1 was not found for 2026.') and 'try an earlier year' in text
+    assert 'does not exist' not in text
+    assert 'was not found for' in call('check_connection')
+
 
 def test_check_connection(world):
     assert 'Successfully connected to league: Mock League' in call('check_connection')
@@ -364,7 +388,9 @@ def test_finished_season_counts_weeks_from_main_opening_day(world):
 def test_no_dates_asks_for_them(world):
     world.pro_schedule = {'settings': {'proTeams': []}}
     assert 'Pass start_date and end_date' in call('get_accurate_weekly_stats', week=3)
-    assert weekly(start_date='2025-04-28', end_date='2025-05-04')['date_range'] == '2025-04-28 to 2025-05-04'
+    result = weekly(start_date='2025-04-28', end_date='2025-05-04')
+    assert result['date_range'] == '2025-04-28 to 2025-05-04'
+    assert len(result['lineup_fallback']['lineup_used']) == 7  # scoring days unknown, so lineups are too
     assert 'must both be given' in call('get_accurate_weekly_stats', start_date='2025-04-28')
     assert 'must be in 2025' in call('get_accurate_weekly_stats', start_date='2024-04-28', end_date='2024-05-04')
 
@@ -442,7 +468,142 @@ def test_players_sharing_a_name(world):
     assert stats(weekly(week=5))['R'] == '1'
     for person in world.people['Hit One']:
         del person['currentTeam']
+    server.mlb_api.seasons.clear()
     assert weekly(week=5)['teams'][0]['players_missing'] == {'Hit One': '2 MLB players match this name'}
+
+
+def test_same_name_player_traded_since(world):
+    # Hit One was a Yankee (147) that season. Today's team, which only the search gives, is another one,
+    # and his namesake is the Yankee now.
+    world.people['Hit One'] = [{'id': 1, 'fullName': 'Hit One', 'currentTeam': {'id': 147}},
+                               {'id': 9, 'fullName': 'Hit One', 'currentTeam': {'id': 119}}]
+    world.search_only['Hit One'] = [{'id': 1, 'fullName': 'Hit One', 'currentTeam': {'id': 119}},
+                                    {'id': 9, 'fullName': 'Hit One', 'currentTeam': {'id': 147}}]
+    world.games[9] = [game('2025-04-28', **{**BAT, 'runs': 5})]
+    result = weekly(week=5)
+    assert stats(result)['R'] == '1' and 'players_missing' not in result['teams'][0]
+    assert world.search_params('/sports/1/players')['season'] == 2025
+
+
+def test_player_not_on_the_season_list_is_searched_without_todays_team(world):
+    world.people['Hit One'] = []
+    world.search_only['Hit One'] = [{'id': 1, 'fullName': 'Hitter One'}]
+    assert stats(weekly(week=5))['R'] == '1'
+    assert 'hydrate' not in world.search_params('/people/search')
+
+
+def test_season_list_is_cached_and_expires(world, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(server.time, 'monotonic', lambda: now[0])
+
+    def fetched():
+        return sum(url.endswith('/sports/1/players') for url, _ in world.requests)
+    weekly(week=5)
+    weekly(week=5)
+    assert fetched() == 1
+    now[0] += server.LEAGUE_TTL_SECONDS + 1
+    weekly(week=5)
+    assert fetched() == 2
+
+
+def test_players_are_fetched_at_the_same_time_up_to_a_limit(world, monkeypatch):
+    names = [f"Batter {chr(97 + i)}" for i in range(20)]
+    world.league['teams'][0]['roster']['entries'] = [player(name, 5) for name in names]
+    world.people = {name: [{'id': i, 'fullName': name}] for i, name in enumerate(names)}
+    world.games = {i: [game('2025-04-28', **BAT)] for i in range(20)}
+    del world.games[7]  # one player's request fails
+    lock, running, most = threading.Lock(), 0, 0
+    plain_get = world.get
+
+    def slow_get(url, **kwargs):
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        time.sleep(0.02)
+        try:
+            return plain_get(url, **kwargs)
+        finally:
+            with lock:
+                running -= 1
+    monkeypatch.setattr(requests.Session, 'get', lambda self, url, **kwargs: slow_get(url, **kwargs))
+    result = weekly(week=5)
+    assert 1 < most <= server.MAX_WORKERS
+    assert stats(result)['R'] == '19'
+    assert result['teams'][0]['players_missing'] == {'Batter h': 'unexpected MLB API response'}
+
+
+# --- Daily lineups ---
+
+def test_lineup_change_during_the_week(world):
+    # April 28 to May 4 is scoring periods 33 to 39. Hit One moves to the bench on May 1 (period 36), and
+    # Bench Guy, on the bench in the current lineup, bats that day.
+    bench, bat = player('Hit One', 16), player('Bench Guy', 5)
+    world.lineups = {period: {1: [bench, bat]} for period in range(36, 40)}
+    world.people['Bench Guy'] = [{'id': 4, 'fullName': 'Bench Guy'}]
+    world.games[1] = [game('2025-04-30', **BAT), game('2025-05-01', **{**BAT, 'runs': 10})]
+    world.games[4] = [game('2025-04-30', **{**BAT, 'runs': 100}), game('2025-05-01', **{**BAT, 'runs': 3})]
+    result = weekly(week=5)
+    assert stats(result)['R'] == '4'
+    assert result['teams'][0]['players_counted'] == 3 and 'lineup_fallback' not in result
+
+
+def test_player_who_changes_fantasy_team_during_the_week(world):
+    hit_one = world.league['teams'][0]['roster']['entries'].pop(0)
+    world.league['teams'][1]['roster']['entries'].append(hit_one)
+    world.lineups = {33: {1: [hit_one], 2: []}}
+    world.games[1] = [game('2025-04-28', **BAT), game('2025-04-29', **{**BAT, 'runs': 2})]
+    result = weekly(week=5)
+    assert (stats(result, 0)['R'], stats(result, 1)['R']) == ('1', '2')
+    assert sum('/people/1/stats' in url for url, _ in world.requests) == 1
+
+
+def test_two_way_player_counts_in_the_role_he_was_active_in(world):
+    world.lineups = {34: {1: [player('Hit One', 14)]}}
+    world.league['teams'][0]['roster']['entries'].pop(1)
+    line = {**PITCH, **BAT, 'strikeOuts': 6}
+    world.games[1] = [game('2025-04-28', **line), game('2025-04-29', **line)]
+    result = stats(weekly(week=5))
+    assert (result['R'], result['K'], result['W']) == ('1', '6', '1')
+
+
+def test_current_week_uses_the_current_lineup_without_fetching_days(world):
+    world.games[1] = [game('2025-05-05', **BAT)]
+    result = weekly(week=6)
+    assert stats(result)['R'] == '1' and 'lineup_fallback' not in result
+    assert not any((params or {}).get('view') == 'mRoster' for _, params in world.requests)
+
+
+def test_day_without_a_lineup_uses_the_closest_day_and_says_so(world):
+    world.lineups = {period: {1: [player('Hit One', 5)]} for period in range(33, 36)}
+    world.league['teams'][0]['roster']['entries'][0]['lineupSlotId'] = 16
+    world.failed_periods = {34}
+    world.games[1] = [game('2025-04-29', **BAT)]
+    result = weekly(week=5)
+    assert stats(result)['R'] == '1'
+    assert result['lineup_fallback']['lineup_used'] == {'2025-04-29': 'lineup of 2025-04-28'}
+    assert 'could not be fetched' in result['lineup_fallback']['warning']
+    world.failed_periods = set()  # a failure is not cached
+    assert 'lineup_fallback' not in weekly(week=5)
+
+
+def test_no_daily_lineups_uses_the_latest_and_says_so(world, monkeypatch, capsys):
+    league = server.api.get_league(server.SESSION_ID, 1, 2025)
+
+    def fail(params=None, **_):
+        raise ESPNAccessDenied(f"{S2} {SWID}")
+    monkeypatch.setattr(league.espn_request, 'league_get', fail)
+    result = weekly(week=5)
+    assert stats(result)['R'] == '1'
+    assert set(result['lineup_fallback']['lineup_used'].values()) == {'latest lineup'}
+    assert len(result['lineup_fallback']['lineup_used']) == 7
+    assert_no_cookies(str(result), capsys.readouterr().err)
+
+
+def test_answer_for_another_day_is_not_used(world, monkeypatch):
+    league = server.api.get_league(server.SESSION_ID, 1, 2025)
+    monkeypatch.setattr(league.espn_request, 'league_get', lambda params: {'scoringPeriodId': 40, 'teams': []})
+    assert len(weekly(week=5)['lineup_fallback']['lineup_used']) == 7
 
 
 # --- Processes ---
