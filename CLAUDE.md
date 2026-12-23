@@ -4,7 +4,7 @@ Guidance for Claude Code when working in this repository. User-facing docs are i
 
 ## Overview
 
-MCP server for ESPN Fantasy Baseball, built on FastMCP and `espn_api.baseball`. `espn_fantasy_server.py` is the whole server; `scripts/` holds standalone helpers that are not imported by it.
+MCP server for ESPN Fantasy Baseball, built on FastMCP and `espn_api.baseball`. `espn_fantasy_server.py` is the whole server; `scripts/` holds standalone helpers that are not imported by it; the ESPN ones import its config loading and `api`. `tests/` runs against mocked HTTP.
 
 ## Commands
 
@@ -12,7 +12,8 @@ MCP server for ESPN Fantasy Baseball, built on FastMCP and `espn_api.baseball`. 
 uv sync                                  # install
 uv sync --extra projections              # plus pandas/bs4/openpyxl for scripts/
 uv run espn_fantasy_server.py            # run the server (stdio)
-python -m py_compile espn_fantasy_server.py scripts/*.py
+uv run python -m py_compile espn_fantasy_server.py scripts/*.py
+uv run pytest                            # mocked ESPN and MLB responses
 ```
 
 ## Configuration
@@ -27,7 +28,8 @@ Do not hardcode league IDs, team names, credentials or personal paths.
 
 ## Architecture
 
-- `ESPNFantasyBaseballAPI` caches `League` objects per league/year/credentials. Credentials come from `authenticate()` for the session, else the environment.
-- `MLBStatsAPI` looks up players on statsapi.mlb.com and sums game logs for a Monday-Sunday week. `get_accurate_weekly_stats` sums batting stats from active hitters and pitching stats from active pitchers (bench and IL excluded) and computes OBP, ERA and WHIP.
-- Week numbers: ESPN's `matchupPeriodId` is the fantasy week. `season_week1_start()` (Monday on or before March 31) is used for date ranges and as the fallback current week.
-- Tools return strings, never raise; errors are logged to stderr. Never log credential values.
+- `ESPNFantasyBaseballAPI` caches `League` objects per league/year/credentials for 5 minutes. `League` subclasses espn_api's to keep the raw response (`league.raw`). Credentials come from `authenticate()` for the session, else the environment.
+- `MLBStatsAPI` looks up players on statsapi.mlb.com and returns game logs for a date range. `get_accurate_weekly_stats` sums batting stats from active hitters and pitching stats from active pitchers (P, SP and RP slots; bench and IL excluded). `WEEKLY_STATS` maps ESPN stat IDs to MLB fields; the league's `scoringItems` pick which are shown. Unfetched players and unsupported categories are reported, never counted as zero.
+- Week numbers: ESPN's `matchupPeriodId` is the fantasy week and `currentMatchupPeriod` the current one. An ESPN scoring period is a day; `scoring_period_calendar()` gets its date from the pro schedule. `matchup_dates()` uses a matchup's `pointsByScoringPeriod` days when present, else counts Monday-Sunday weeks and labels the result approximate. `matchup_periods` holds week numbers, not days.
+- Team IDs can have gaps: use `find_team()`, not list positions.
+- Register tools with `@espn_tool`: it returns errors as strings and redacts cookies. Log with `log_error`, which redacts too. ESPNAccessDenied text and league members' `id` (their SWID) can hold cookie values, so never output them.

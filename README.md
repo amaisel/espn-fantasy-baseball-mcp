@@ -9,25 +9,31 @@ Every tool except `check_connection` takes `league_id` as an argument. `year` de
 | Tool | What it does |
 | --- | --- |
 | `check_connection()` | Connects to the league in `ESPN_LEAGUE_ID` for the current season to confirm your setup works. Run this first. |
-| `authenticate(espn_s2, swid)` | Stores ESPN cookies for this session, if they are not in your config. |
+| `authenticate(espn_s2, swid)` | Stores ESPN cookies for this session, without checking them. The cookies pass through the chat, so prefer the config below. |
 | `logout()` | Clears cookies stored with `authenticate`. Cookies from your config are still used. |
-| `get_league_info(league_id, year)` | League name, teams, scoring format, categories and current week. |
+| `get_league_info(league_id, year)` | League name, teams and their IDs, scoring format, scoring categories and current week. |
 | `get_team_roster(league_id, team_id, year)` | A team's players with position, MLB team, points and stats. |
-| `get_team_info(league_id, team_id, year)` | Team record, transaction counts and standing. |
-| `get_player_stats(league_id, player_name, year)` | Stats for a single player. |
-| `get_league_standings(league_id, year)` | Current standings. |
+| `get_team_info(league_id, team_id, year)` | Team record, standing, division and transaction counts. |
+| `get_player_stats(league_id, player_name, year)` | Stats for a player on one of the league's teams. |
+| `get_league_standings(league_id, year)` | Current standings, in ESPN's order. |
 | `get_matchup_info(league_id, week, year)` | Matchups and scores for a week (default: current week). |
-| `get_accurate_weekly_stats(league_id, week, year)` | Weekly category totals (R, HR, RBI, SB, OBP, W, SV, K, ERA, WHIP) per team, built from MLB Stats API game logs. Default: current week. |
+| `get_accurate_weekly_stats(league_id, week, year, start_date, end_date)` | Weekly totals per team for your league's scoring categories, built from MLB Stats API game logs. Default: current week. |
 
 Notes on `get_accurate_weekly_stats`:
 - It counts each team's current active lineup (bench and IL excluded), so for past weeks it reflects today's lineup, not the one that was set that week.
-- Weeks run Monday to Sunday, with week 1 starting the Monday on or before March 31. This matches ESPN's default schedule but may differ for leagues with a custom one.
+- ESPN's data dates every scoring day, but may not say which days a matchup covers. When it doesn't, the tool counts Monday to Sunday weeks and labels the dates `APPROXIMATE`; they can be off by a week or more around a long opening or All-Star matchup. Pass `start_date` and `end_date` (`YYYY-MM-DD`) from your league's page to be exact.
+- Categories come from your league's settings. It covers AB, H, AVG, 2B, 3B, HR, TB, SLG, BB, OBP, OPS, R, RBI, SB, CS, SB-CS and strikeouts for hitters, and outs, H, BB, HR, ER, W, L, SV, HLD, SVHD, QS, K, K/9, K/BB, ERA and WHIP for pitchers. Anything else is listed under `unsupported_categories`.
+- Players whose stats can't be fetched are listed under `players_missing` instead of counting as zero. `n/a` means the data for that stat was missing.
+
+League data is cached for 5 minutes.
 
 ## Setup
 
 Requires Python 3.12 or 3.13 and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
+git clone https://github.com/amaisel/espn-fantasy-baseball-mcp.git
+cd espn-fantasy-baseball-mcp
 uv sync
 ```
 
@@ -61,7 +67,7 @@ Add to `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claud
   "mcpServers": {
     "espn-fantasy-baseball": {
       "command": "uv",
-      "args": ["--directory", "/absolute/path/to/mcp_espn_bsbl", "run", "espn_fantasy_server.py"]
+      "args": ["--directory", "/absolute/path/to/espn-fantasy-baseball-mcp", "run", "espn_fantasy_server.py"]
     }
   }
 }
@@ -69,11 +75,19 @@ Add to `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claud
 
 ## Scripts (experimental)
 
-Standalone helpers in `scripts/`, not part of the MCP server. The projection scripts need extra packages: `uv sync --extra projections`.
+Standalone helpers in `scripts/`, not part of the MCP server. The ESPN ones read the same configuration as the server. The projection scripts need extra packages: `uv sync --extra projections`.
 
 - `import_fg_projections.py`: pulls FanGraphs projections (Steamer, ZiPS, ATC, THE BAT, FanGraphs DC; preseason or rest of season) into pandas DataFrames, averages Steamer and ZiPS, and exports to CSV or Excel. It uses FanGraphs' unofficial JSON endpoint, which can change without notice; follow FanGraphs' terms of use.
 - `espn_fbl_connect.py`: connects to your league and returns your team, roster, free agents and ATC projections.
-- `inspect_matchups.py`: prints the raw scoreboard and box score data ESPN returns. Usage: `uv run python scripts/inspect_matchups.py [year]`.
+- `inspect_matchups.py`: prints the scoreboard and box score data espn-api returns. Usage: `uv run python scripts/inspect_matchups.py [year]`.
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+The tests use mocked ESPN and MLB responses, written by hand rather than recorded, so they don't check that the live APIs still answer in that shape.
 
 ## Credits
 
