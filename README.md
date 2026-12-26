@@ -3,7 +3,7 @@
 [![Tests](https://github.com/amaisel/espn-fantasy-baseball-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/amaisel/espn-fantasy-baseball-mcp/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-An MCP (Model Context Protocol) server that lets LLMs like Claude read your ESPN Fantasy Baseball league: rosters, standings, matchups, player stats and weekly category totals. Works with public and private leagues.
+An MCP (Model Context Protocol) server that lets LLMs like Claude read your ESPN Fantasy Baseball league: rosters, standings, matchups, player stats and weekly category totals. Live testing covered one historical public points league. The server also accepts ESPN session cookies for private leagues.
 
 ## Tools
 
@@ -24,7 +24,7 @@ The league tools take `league_id` as an argument; `year` defaults to the current
 
 Notes on `get_accurate_weekly_stats`:
 - A player counts only on the days ESPN has them in the team's active lineup (bench and IL excluded). Today and later days use the current lineup. If ESPN doesn't return a day's lineup, the closest day's is used and `lineup_fallback` lists the days affected.
-- `players_counted` is everyone who was active on at least one of the days.
+- `players_counted` counts successfully processed active-lineup entries, grouped by player name, MLB team and batting or pitching role. A two-way player active in both roles can count twice.
 - Totals can differ slightly from ESPN's: MLB's game logs include later scoring changes, and count a suspended game on the day it started.
 - ESPN's data dates every scoring day, but may not say which days a matchup covers. When it doesn't, the tool counts Monday to Sunday weeks and labels the dates `APPROXIMATE`; they can be off by a week or more around a long opening or All-Star matchup. Pass `start_date` and `end_date` (`YYYY-MM-DD`) from your league's page to be exact.
 - Categories come from your league's settings. It covers AB, H, AVG, 2B, 3B, HR, TB, SLG, BB, OBP, OPS, R, RBI, SB, CS, SB-CS and strikeouts for hitters, and outs, H, BB, HR, ER, W, L, SV, HLD, SVHD, QS, K, K/9, K/BB, ERA and WHIP for pitchers. Anything else is listed under `unsupported_categories`.
