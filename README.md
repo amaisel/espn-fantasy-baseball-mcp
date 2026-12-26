@@ -1,5 +1,8 @@
 # ESPN Fantasy Baseball MCP Server
 
+[![Tests](https://github.com/amaisel/espn-fantasy-baseball-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/amaisel/espn-fantasy-baseball-mcp/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 An MCP (Model Context Protocol) server that lets LLMs like Claude read your ESPN Fantasy Baseball league: rosters, standings, matchups, player stats and weekly category totals. Works with public and private leagues.
 
 ## Tools
