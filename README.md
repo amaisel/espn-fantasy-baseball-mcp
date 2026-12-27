@@ -7,16 +7,18 @@ An MCP (Model Context Protocol) server that lets LLMs like Claude read your ESPN
 
 ## Example workflow
 
-Ask your MCP client: *How did my fantasy team perform this week, and which
-categories need attention?*
+Ask your MCP client: *In league [league ID], how did [team name] perform this
+matchup period, and which categories need attention?*
 
 A client can:
 
-1. Call `get_league_info` to identify the scoring format, teams and categories.
-2. Call `get_matchup_info` and `get_team_roster` to inspect the selected matchup
-   and roster.
-3. For a category league, call `get_accurate_weekly_stats` with the week and,
-   when available, its exact dates to reconstruct totals from daily active
+1. Call `get_league_info` with the league ID to identify the scoring format,
+   categories and the named team's ID.
+2. Call `get_matchup_info` for head-to-head leagues or `get_league_standings`
+   for rotisserie leagues. Call `get_team_roster` to inspect the current roster.
+3. For a category league, call `get_accurate_weekly_stats` with the league ID
+   and `week`. Supply both `start_date` and `end_date` from the ESPN league
+   page when available to reconstruct the period's totals from daily active
    lineups and MLB game logs.
 4. Summarize the returned category totals, missing players, unsupported
    categories and any approximate dates or lineup fallbacks. Missing data
@@ -25,7 +27,8 @@ A client can:
 This is an illustrative tool sequence. The category-league path is covered
 by mocked tests and has not been verified against a live category league.
 The client writes the explanation from returned data; the server exposes
-read tools. Use configured credentials for private leagues.
+read tools. For private leagues, configure cookies locally and keep them out
+of the chat.
 
 ## Tools
 
