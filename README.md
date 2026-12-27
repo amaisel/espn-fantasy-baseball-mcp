@@ -5,6 +5,31 @@
 
 An MCP (Model Context Protocol) server that lets LLMs like Claude read your ESPN Fantasy Baseball league: rosters, standings, matchups, player stats and weekly category totals. Live testing covered one historical public points league. The server also accepts ESPN session cookies for private leagues.
 
+## Example workflow
+
+Ask your MCP client: *In league [league ID], how did [team name] perform this
+matchup period, and which categories need attention?*
+
+A client can:
+
+1. Call `get_league_info` with the league ID to identify the scoring format,
+   categories and the named team's ID.
+2. Call `get_matchup_info` for head-to-head leagues or `get_league_standings`
+   for rotisserie leagues. Call `get_team_roster` to inspect the current roster.
+3. For a category league, call `get_accurate_weekly_stats` with the league ID
+   and `week`. Supply both `start_date` and `end_date` from the ESPN league
+   page when available to reconstruct the period's totals from daily active
+   lineups and MLB game logs.
+4. Summarize the returned category totals, missing players, unsupported
+   categories and any approximate dates or lineup fallbacks. Missing data
+   should remain visible.
+
+This is an illustrative tool sequence. The category-league path is covered
+by mocked tests and has not been verified against a live category league.
+The client writes the explanation from returned data; the server exposes
+read tools. For private leagues, configure cookies locally and keep them out
+of the chat.
+
 ## Tools
 
 The league tools take `league_id` as an argument; `year` defaults to the current season.
